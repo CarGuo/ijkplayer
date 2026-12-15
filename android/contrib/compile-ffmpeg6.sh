@@ -16,6 +16,10 @@ bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="$bin:$PATH" ANDROID_NDK_ROOT="$ndk"
 export CC="${target}${api}-clang" revision=n6.1.7
 command -v "$CC" >/dev/null
+if ! git -C "$root" diff --quiet HEAD --; then
+  echo "Commit tracked IJK changes before building: the manifest pins the source commit" >&2
+  exit 1
+fi
 ff_src="$root/extra/ffmpeg6"
 ssl_src="$root/extra/openssl-3.5.10"
 "$root/init-android-ffmpeg6.sh"
@@ -23,7 +27,11 @@ build="$root/android/contrib/build/ffmpeg6-$lane"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ijk-ffmpeg6.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 out="$work/output"
-ssl="$work/ssl"
+# Separate compiled-in Android paths from temporary host install paths.
+ssl_prefix=/usr
+ssl_dir=/etc/ssl
+ssl_stage="$work/ssl-stage"
+ssl="$ssl_stage$ssl_prefix"
 jobs=${JOBS:-4}
 [[ ! -e "$build/output" ]] || { echo "Move $build/output aside before rebuilding" >&2; exit 1; }
 mkdir -p "$build" "$out" "$work/ssl-obj" "$work/ff-obj"
@@ -32,22 +40,24 @@ if [[ "$lane" == armv7a ]]; then ssl_flags+=(-fno-unroll-loops); fi
 (
   cd "$work/ssl-obj"
   perl "$ssl_src/Configure" "$ssl_target" "-D__ANDROID_API__=$api" "${ssl_flags[@]}" \
-    no-shared no-tests --prefix="$ssl" --openssldir=/etc/ssl
+    no-shared no-module no-dso no-tests --prefix="$ssl_prefix" --openssldir="$ssl_dir" --libdir=lib
   make -j"$jobs" build_libs
-  make install_dev
+  make DESTDIR="$ssl_stage" install_dev
 )
 cd "$work/ff-obj"
 mapfile -t flags < "$root/android/contrib/ffmpeg6/$lane.flags"
 pages=(-Wl,-z,max-page-size="$page" -Wl,-z,common-page-size="$page")
-"$ff_src/configure" "${flags[@]}" --prefix="$out" --cc="$CC" --cxx="$CC++" --ld="$CC" \
+"$ff_src/configure" "${flags[@]}" --prefix=/usr --cc="$CC" --cxx="$CC++" --ld="$CC" \
   --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip \
-  --extra-cflags="-O2 -fPIC -DANDROID -I$ssl/include" \
-  --extra-ldflags="-L$ssl/lib -L$ssl/lib64 ${pages[*]}"
+  --extra-cflags="-O2 -fPIC -DANDROID -I../ssl-stage$ssl_prefix/include" \
+  --extra-ldflags="-L../ssl-stage$ssl_prefix/lib ${pages[*]}"
 for feature in H264_MP4TOANNEXB_BSF HEVC_MP4TOANNEXB_BSF IJKLIVEHOOK_DEMUXER IJKLAS_DEMUXER HTTPS_PROTOCOL MJPEG_PARSER MPJPEG_DEMUXER RTSP_DEMUXER; do
   grep -Fxq "#define CONFIG_$feature 1" config_components.h
 done
 make -j"$jobs"
-make install
+make DESTDIR="$out/stage" install
+mv "$out/stage/usr/"* "$out/"
+rmdir "$out/stage/usr" "$out/stage"
 libs=(libavcodec/libavcodec.a libavfilter/libavfilter.a libavformat/libavformat.a
       libavutil/libavutil.a libswresample/libswresample.a libswscale/libswscale.a)
 # The same Vulkan translation unit may be archived twice. Only deduplicate
@@ -65,8 +75,7 @@ if [[ $(llvm-ar t "${libs[0]}" | grep -x vulkan.o) == vulkan.o &&
   llvm-ar d "$work/codec.a" vulkan.o
   libs[0]="$work/codec.a"
 fi
-link=() system=(-lm -lz -ldl)
-if [[ "$lane" == x86_64 ]]; then link+=(-Wl,-Bsymbolic); fi
+link=(-Wl,-Bsymbolic) system=(-lm -lz -ldl)
 if [[ "$lane" != x86_64 ]]; then
   printf '{local: ff_tx_tab_*;};\n' > "$work/internal.map"
   link+=("-Wl,--version-script=$work/internal.map")
@@ -76,6 +85,19 @@ fi
   -o "$out/libijkffmpeg.so" -Wl,--whole-archive "${libs[@]}" -Wl,--no-whole-archive \
   -L"$ssl/lib" -L"$ssl/lib64" -lssl -lcrypto "${system[@]}"
 llvm-strip --strip-unneeded "$out/libijkffmpeg.so"
+# Compare the actual linked library, not just the flags passed to configure.
+LC_ALL=C llvm-readelf -dW "$out/libijkffmpeg.so" > "$work/dynamic.txt"
+awk '/\(FLAGS\)/ && /(^|[[:space:]])SYMBOLIC([[:space:]]|$)/ {found=1} END {exit !found}' "$work/dynamic.txt" ||
+  { echo "libijkffmpeg.so is missing DF_SYMBOLIC" >&2; exit 1; }
+LC_ALL=C strings "$out/libijkffmpeg.so" > "$work/strings.txt"
+for entry in 'OPENSSLDIR: "/etc/ssl"' 'MODULESDIR: "/usr/lib/ossl-modules"' 'ENGINESDIR: "/usr/lib/engines-3"'; do
+  grep -Fxq "$entry" "$work/strings.txt" ||
+    { echo "Unexpected OpenSSL runtime directory: expected $entry" >&2; exit 1; }
+done
+if grep -E '^(OPENSSLDIR|MODULESDIR|ENGINESDIR):' "$work/strings.txt" | grep -q '/tmp/'; then
+  echo "Host temporary path in OpenSSL runtime directories" >&2
+  exit 1
+fi
 cp config.h config_components.h "$out/include/"
 mkdir -p "$out/include/libffmpeg"
 cp config.h "$out/include/libffmpeg/"
@@ -84,6 +106,12 @@ cp config.h "$out/include/libffmpeg/"
   echo "openssl=$(git -C "$ssl_src" rev-parse HEAD)"
   echo "abi=$abi api=$api page=$page ndk=$ndk_rev"
   echo "ijk_source=$(git -C "$root" rev-parse HEAD)"
+  echo "libyuv=$(git -C "$root/ijkmedia/ijkyuv" rev-parse HEAD)"
+  echo "soundtouch=$(git -C "$root/ijkmedia/ijksoundtouch" rev-parse HEAD)"
+  echo "ffmpeg_flags_sha256=$(sha256sum "$root/android/contrib/ffmpeg6/$lane.flags" | cut -d' ' -f1)"
+  echo "openssl_options=no-shared no-module no-dso no-tests"
+  echo "openssl_prefix=$ssl_prefix openssldir=$ssl_dir"
+  echo "ffmpeg_link_flags=${pages[*]} -Wl,-Bsymbolic"
 } > "$out/build-manifest.txt"
 
 # Use the project makefiles without selecting or changing the legacy FFmpeg
