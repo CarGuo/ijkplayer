@@ -139,3 +139,4 @@
 --enable-bsf=hevc_mp4toannexb
 --enable-demuxer=ijklivehook
 --enable-demuxer=ijklas
+--disable-debug
