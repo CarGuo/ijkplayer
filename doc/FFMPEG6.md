@@ -1,0 +1,34 @@
+# Android IJK with FFmpeg 6.1.7 and OpenSSL 3.5.10
+
+This opt-in lane leaves the FFmpeg 5 build, iOS and legacy Android ABIs alone.
+The configured codecs/protocols are recorded in the three
+[ABI flag files](../android/contrib/ffmpeg6). The versioned FFmpeg fork
+includes the IJK, MJPEG, HEVC, TLS, RTSP and HLS integration patches. OpenSSL
+is statically linked; native HTTPS verification options retain their prior
+defaults. Use `tls_verify=1` and a trusted `ca_file` when server
+authentication is required.
+
+The initializer pins [FFmpeg 01c4ac01ced5](https://github.com/CarGuo/FFmpeg/commit/01c4ac01ced506b2676d4a573caa86fc53e4329a), OpenSSL
+`938b2b47eb2a7c2d12fd0f23aa14b560249883ca`, libyuv and SoundTouch. The
+OpenSSL [license](third-party/openssl-3.5.10-LICENSE.txt) is included.
+
+Build on Linux x86_64 in a fresh checkout (Bash, Git, Perl, make and the
+NDK's LLVM tools):
+
+| Argument | Android ABI | NDK | API | ELF page size |
+|---|---|---|---|---|
+| `arm64` | `arm64-v8a` | r28c | 21 | 16 KiB |
+| `armv7a` | `armeabi-v7a` | r22b | 16 | 4 KiB |
+| `x86_64` | `x86_64` | r28c | 21 | 16 KiB |
+
+```sh
+export ANDROID_NDK=/path/to/ndk/28.2.13676358
+android/contrib/compile-ffmpeg6.sh arm64
+```
+
+Promote `libijkffmpeg.so`, `libijkplayer.so`, and `libijksdl.so` together
+from `android/contrib/build/ffmpeg6-<argument>/output/`. The accompanying
+manifest records sources and SHA-256; do not mix files from different builds.
+A local rebuild is not guaranteed to be byte-identical to a published build.
+The consuming APK/AAB still needs 16 KiB ZIP alignment for uncompressed native
+libraries.
