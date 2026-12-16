@@ -1,0 +1,22 @@
+diff --git a/source/SoundTouch/TDStretch.cpp b/source/SoundTouch/TDStretch.cpp
+index 60ff5013e5fc5e134cdbae3da17239bb530d65d9..4c7bedcd49fe7b8c7b16d5c57b831992ca666e5d 100644
+--- a/source/SoundTouch/TDStretch.cpp
++++ b/source/SoundTouch/TDStretch.cpp
+@@ -43,6 +43,7 @@
+ 
+ #include <string.h>
+ #include <limits.h>
++#include <stdint.h>
+ #include <assert.h>
+ #include <math.h>
+ #include <float.h>
+@@ -892,7 +893,8 @@ double TDStretch::calcCrossCorr(const short *mixingPos, const short *compare, do
+ double TDStretch::calcCrossCorrAccumulate(const short *mixingPos, const short *compare, double &norm)
+ {
+     long corr;
+-    unsigned long lnorm;
++    // Incoming samples can have less energy than outgoing samples.
++    int64_t lnorm;
+     int i;
+ 
+     // cancel first normalizer tap from previous round

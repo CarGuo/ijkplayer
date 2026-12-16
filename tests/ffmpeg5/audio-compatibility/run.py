@@ -2,7 +2,7 @@
 """Exact-source/real dependency host regression; no Android/device qualification."""
 from pathlib import Path
 import argparse,json,subprocess,os,hashlib,re
-p=argparse.ArgumentParser();p.add_argument('--soundtouch-root',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--only',choices=['ledger','rate','soundtouch']);p.add_argument('--source-revision',help='git revision for extracted C regressions (use --only rate for pre-ledger revisions)');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--soundtouch-root',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--only',choices=['ledger','rate','soundtouch']);p.add_argument('--check-window-energy',action='store_true',help='exercise the FFmpeg 6 lane SoundTouch energy regression');p.add_argument('--source-revision',help='git revision for extracted C regressions (use --only rate for pre-ledger revisions)');a=p.parse_args()
 here=Path(__file__).resolve().parent;root=here.parents[2];out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 def extract(s,name):
  start=s.index(name);start=s.rfind('\n',0,start)+1;br=s.index('{',start);d=1;i=br+1
@@ -28,13 +28,16 @@ results=[]
 for mode,flags in [('normal',['-O0']),('optimized',['-O3','-fno-fast-math']),('sanitizers',['-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer'])]:
  for test in ([a.only] if a.only else ['ledger','rate','soundtouch']):
   cmd=['c++' if test=='soundtouch' else 'cc','-g',*flags,'-I'+str(out),'-I'+str(root/'ijkmedia/ijksdl'),'-I'+str(root/'ijkmedia/ijkplayer')]
+  check_energy=test=='soundtouch' and a.check_window_energy
+  if check_energy and mode=='sanitizers':cmd+=['-fsanitize=float-cast-overflow']
   if test!='soundtouch':cmd+=['-std=c11',str(here/f'{test}.c'),'-lm']
-  else:cmd+=['-std=c++11','-DANDROID','-DSOUNDTOUCH_DISABLE_X86_OPTIMIZATIONS','-I'+str(a.soundtouch_root/'include'),str(here/'soundtouch.cpp'),str(root/'ijkmedia/ijkplayer/ff_soundtouch.cpp'),*[str(a.soundtouch_root/'source/SoundTouch'/f'{n}.cpp') for n in sources]]
+  else:cmd+=['-std=c++11','-DANDROID','-DSOUNDTOUCH_DISABLE_X86_OPTIMIZATIONS','-I'+str(a.soundtouch_root/'include'),'-I'+str(a.soundtouch_root/'source/SoundTouch'),str(here/'soundtouch.cpp'),str(root/'ijkmedia/ijkplayer/ff_soundtouch.cpp'),*[str(a.soundtouch_root/'source/SoundTouch'/f'{n}.cpp') for n in sources]]
   binary=out/f'{test}-{mode}';cmd+=['-o',str(binary)]
   b=subprocess.run(cmd,text=True,capture_output=True);(out/f'{test}-{mode}-build.log').write_text(b.stdout+b.stderr)
   if b.returncode:raise SystemExit(b.stderr)
-  r=subprocess.run([str(binary)],text=True,capture_output=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1','UBSAN_OPTIONS':'halt_on_error=1'},timeout=60)
+  argv=[str(binary),*(['--check-window-energy'] if check_energy else [])]
+  r=subprocess.run(argv,text=True,capture_output=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1','UBSAN_OPTIONS':'halt_on_error=1'},timeout=60)
   (out/f'{test}-{mode}.log').write_text(r.stdout+r.stderr);print(test,mode,r.returncode,r.stdout,r.stderr)
   if r.returncode:raise SystemExit(r.returncode)
-  results.append(dict(test=test,mode=mode,command=cmd,exit=r.returncode))
+  results.append(dict(test=test,mode=mode,command=cmd,argv=argv,exit=r.returncode))
 (out/'result.json').write_text(json.dumps(dict(results=results,provenance=provenance),indent=2)+'\n')
