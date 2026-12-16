@@ -37,3 +37,22 @@ from different builds. Build from committed IJK sources to make the source pin m
 A local rebuild is not guaranteed to be byte-identical to a published build.
 The consuming APK/AAB still needs 16 KiB ZIP alignment for uncompressed native
 libraries.
+
+### SoundTouch software-speed regression
+
+The initializer applies `patches/soundtouch/0001-signed-window-energy-delta.patch`
+to the pinned SoundTouch dependency; the build manifest includes the patch hash.
+An already patched checkout is accepted only when its complete diff matches the
+patch. Other dependency edits are rejected rather than overwritten.
+
+Run the host regression with the initializer's patched dependency:
+
+```sh
+python3 tests/ffmpeg5/audio-compatibility/run.py --check-window-energy \
+  --soundtouch-root ijkmedia/ijksoundtouch --out /tmp/ijk-soundtouch-test
+```
+
+The mono/stereo loud → silence → loud fixture compares rolling energy and the
+normalized correlation to a fresh calculation at each offset. The fixture
+uses samples exactly representable after the normalization shift. Host tests
+use the portable integer implementation, not ARM device playback or x86 MMX.

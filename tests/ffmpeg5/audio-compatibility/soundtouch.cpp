@@ -9,6 +9,35 @@
 #include <algorithm>
 #include "ff_soundtouch.h"
 #include "SoundTouch.h"
+#include "TDStretch.h"
+#include <cstdlib>
+
+// Exercise the portable integer implementation directly (no MMX dispatch).
+struct WindowEnergyProbe : soundtouch::TDStretch {
+ void check(int ch) {
+  setChannels(ch);
+  overlapLength=16;
+  overlapDividerBitsNorm=8;
+  std::vector<short> input(3*overlapLength*ch, 16384);
+  std::fill(input.begin()+overlapLength*ch,input.begin()+2*overlapLength*ch,0);
+  std::vector<short> compare(overlapLength*ch, 8192);
+  double rolling=0;
+  calcCrossCorr(input.data(),compare.data(),rolling);
+  for(int frame=1;frame<=2*overlapLength;frame++) {
+   double full=0;
+   const short *window=input.data()+frame*ch;
+   const double expected=calcCrossCorr(window,compare.data(),full);
+   // These amplitudes are exact after the normalization shift; no rounding tolerance needed.
+   const double observed=calcCrossCorrAccumulate(window,compare.data(),rolling);
+   if(rolling!=full || observed!=expected) {
+    std::fprintf(stderr,"window energy mismatch: channels=%d frame=%d rolling=%.17g full=%.17g\n",
+                 ch,frame,rolling,full);
+    std::abort();
+   }
+  }
+ }
+};
+
 static void check_pitch(const std::vector<short>& pcm,double frequency) {
  const size_t n=16384;assert(pcm.size()>=n);
  std::vector<std::complex<double>> fft(n);
@@ -46,7 +75,11 @@ static long run(double rate, int input_frames, int channels) {
  if(input_frames>=102400)check_pitch(audible,.13*channels*48000/(2*3.141592653589793));
  ffp_soundtouch_destroy(h);return total;
 }
-int main(){
+int main(int argc, char **argv){
+ if (argc==2 && std::strcmp(argv[1],"--check-window-energy")==0) {
+  for(int ch:{1,2}) { WindowEnergyProbe probe; probe.check(ch); }
+  puts("PASS portable SoundTouch sliding window: loud, silence, loud (mono/stereo)");
+ }
  for(double r:{.25,.5,1.,2.,3.,4.})for(int ch:{1,2}) {
   long n=run(r,102400,ch);std::printf("PASS real SoundTouch %.2fx channels=%d EOS frames=%ld\n",r,ch,n);}
  for(double r:{1.,3.,1.})run(r,10240,2); /* fresh drained segments */
